@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { registerExtendedTools } from "./extended-tools.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { BookOrbitClient } from "./bookorbit-client.js";
 import { BookOrbitError } from "./bookorbit-client.js";
@@ -122,6 +123,8 @@ export function registerTools(
   service: BookService,
   options: ToolOptions = {},
 ): void {
+  if (process.env.BOOKORBIT_EXTENSIONS === "1")
+    registerExtendedTools(server, client, service);
   const writes = !options.readOnly;
   const markerColor = options.annotationColor ?? DEFAULT_AI_ANNOTATION_COLOR;
   server.registerTool(

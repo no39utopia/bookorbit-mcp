@@ -1,3 +1,18 @@
+PDF visual reading, optional column-aware extraction and private exception reports:
+[Reading and maintenance](READING_AND_MAINTENANCE.md).
+
+Create collections and rule-based smart scopes through authenticated MCP tools:
+[AI-assisted organization](ORGANIZATION.md).
+
+Optional external discovery, research and per-user acquisition through Shelfarr:
+[Procurement](PROCUREMENT.md).
+
+> This fork adds authenticated HTTP access, permission-aware PDF/EPUB hybrid
+> retrieval, persistent annotation embedding caching and native library maintenance.
+> See [embedding configuration](EMBEDDINGS.md) and the
+> [annotation LanceDB schema](ANNOTATION_SCHEMA.md). The upstream read-only tools
+> below remain available; the descriptions of upstream scope apply to those tools.
+
 # bookorbit-mcp
 
 An [MCP](https://modelcontextprotocol.io) server for finding books, reading EPUB and PDF text, and inspecting your library and reading history in a self-hosted [BookOrbit](https://github.com/bookorbit/bookorbit) instance.
@@ -307,3 +322,5 @@ Text caches are separated by server, authenticated user, book, file, and parser 
 Text extraction covers EPUB (through BookOrbit's reader API) and PDF (parsed locally with pdf.js, without OCR). This release adds no conversion, parsing of other formats, audiobook content tools, comic content tools, administrative request workflows, podcast tools (disabled upstream since v3.2), exports, RAG/embeddings, admin tools, integration mutations, or library metadata writes; the only writes are book requests, your own [reading state](#writes) and your own collections. Existing metadata and progress inspection remains available for other formats.
 
 The [API audit](docs/api/README.md) records upstream versions, sources, and the difference between HTTP responses and MCP shaping.
+
+Optional hosted embedding providers and migration: see [EMBEDDINGS.md](EMBEDDINGS.md). Local BGE remains the default until explicit configuration.
