@@ -6,7 +6,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { BookOrbitClient } from "./bookorbit-client.js";
 import { sourceFingerprint, type BookService } from "./book-service.js";
 import { indexingWorker, knowledgeWorker } from "./knowledge-worker.js";
-import { KnowledgeService } from "./knowledge-service.js";
+import { KnowledgeService, summarizeCoverage } from "./knowledge-service.js";
 import { registerOrganizationTools } from "./organization.js";
 import { registerProcurementTools } from "./procurement.js";
 
@@ -354,11 +354,11 @@ export function registerExtendedTools(
     "get_index_status",
     {
       description:
-        "Index coverage for only the current user's accessible catalog: model, indexed/pending EPUB/PDF books and unsupported formats.",
+        "Index coverage for only the current user's accessible catalog: model, indexed/pending EPUB/PDF books (pendingCount, first 100 pending ids), job counts by state, the jobs that need attention, and unsupported formats.",
       annotations: readOnly,
       inputSchema: {},
     },
-    async () => guard(() => knowledge.status()),
+    async () => guard(async () => summarizeCoverage(await knowledge.status(), 100)),
   );
 
   server.registerTool(

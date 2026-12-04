@@ -449,3 +449,57 @@ test("PDF limit allows bounded larger textbooks and rejects unsafe configuration
     else process.env.PDF_MAX_MIB = before;
   }
 });
+
+test("search coverage stays bounded however large the indexed catalog grows", async () => {
+  const catalog = Array.from({ length: 300 }, (_, i) => ({
+    ...book,
+    id: i + 1,
+    title: `Synthetic ${i + 1}`,
+  }));
+  const jobs = catalog.map((b) => ({
+    book_id: b.id,
+    fingerprint: "f",
+    state: b.id <= 3 ? "failed" : "complete",
+    total: 10,
+    completed: b.id <= 3 ? 4 : 10,
+    error: b.id <= 3 ? "x".repeat(2000) : null,
+    retry_at: 0,
+  }));
+  const client = {
+    async listCatalogPage(page: number) {
+      return { items: page === 0 ? catalog : [], total: catalog.length };
+    },
+    async getBook(id: number) {
+      return catalog[id - 1];
+    },
+  } as unknown as BookOrbitClient;
+  const worker = {
+    async request(data: any): Promise<any> {
+      if (data.op === "jobs") return jobs;
+      if (data.op === "status")
+        return { model: "test", revision: "1", indexIdentity: "x", sources: [] };
+      return [];
+    },
+  };
+  const knowledge = new KnowledgeService(client, {} as BookService, tmpdir(), worker);
+  const { coverage } = await knowledge.search("anything");
+  assert.equal(coverage.pendingCount, 300);
+  assert.equal(coverage.pending.length, 20);
+  assert.deepEqual(coverage.jobStates, { failed: 3, complete: 297 });
+  assert.equal(coverage.jobsNeedingAttentionCount, 3);
+  assert.deepEqual(
+    coverage.jobsNeedingAttention.map((job) => [
+      job.bookId,
+      job.state,
+      job.error?.length,
+    ]),
+    [
+      [1, "failed", 300],
+      [2, "failed", 300],
+      [3, "failed", 300],
+    ],
+  );
+  assert.equal(coverage.truncated, true);
+  assert.ok(!("jobs" in coverage));
+  assert.ok(JSON.stringify(coverage).length < 4000);
+});
