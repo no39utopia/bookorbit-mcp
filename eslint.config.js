@@ -3,7 +3,15 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    ignores: ["dist/", "node_modules/", "test/fixtures/", ".worktrees/", ".superpowers/"],
+    ignores: [
+      "dist/",
+      "node_modules/",
+      "test/fixtures/",
+      ".worktrees/",
+      ".superpowers/",
+      ".venv/",
+      "runtime/",
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
