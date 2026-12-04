@@ -1705,6 +1705,242 @@ export class BookOrbitClient {
       : { status: "down", httpStatus: res.status };
   }
 
+  // --- fork extensions (personal libraries, organization, procurement) ------
+
+  /**
+   * Upload gate. Library grants (owner/editor) decide upload rights on the
+   * patched server, so only check that the caller can see a writable library
+   * and let BookOrbit enforce the rest.
+   */
+  async assertLibraryUpload(libraryId: number): Promise<void> {
+    // The caller's library list carries their grant (`accessLevel`); detail does not.
+    const libraries =
+      await this.getJson<
+        Array<{ id: number; readOnly?: boolean; accessLevel?: string | null }>
+      >("/libraries");
+    const library = libraries.find((entry) => entry.id === libraryId);
+    if (!library) throw new Error(`Library ${libraryId} is not visible to this account`);
+    if (library.readOnly) throw new Error(`Library ${libraryId} is read-only`);
+    if (library.accessLevel && !["owner", "editor"].includes(library.accessLevel))
+      throw new Error(
+        `Uploading to library ${libraryId} requires an owner or editor grant`,
+      );
+  }
+
+  /** Current authorized catalog, with stable 0-based pagination (never a search-limit sample). */
+  async listCatalogPage(
+    page = 0,
+    size = 100,
+    libraryId?: number,
+  ): Promise<{ items: BookListItem[]; total: number }> {
+    const path = libraryId == null ? "/books/query" : `/libraries/${libraryId}/books`;
+    return this.postBookQuery(path, {
+      page: page + 1,
+      size,
+      sort: [{ field: "addedAt", dir: "asc" }],
+    });
+  }
+
+  async downloadFile(fileId: number, maxBytes = 80 * 1024 * 1024): Promise<Buffer> {
+    try {
+      return Buffer.from(await this.getBookFileContent(fileId, maxBytes));
+    } catch (error) {
+      if (error instanceof ResponseTooLargeError)
+        throw new Error(
+          `Book exceeds extraction download limit (${Math.floor(maxBytes / 1024 / 1024)} MiB)`,
+          { cause: error },
+        );
+      throw error;
+    }
+  }
+
+  private async sendJson<T>(path: string, method: string, body: unknown): Promise<T> {
+    const res = await this.authFetch(path, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+  }
+  /** Stable cache scope derived only from the upstream-authenticated account. */
+  async annotationCacheNamespace(): Promise<string> {
+    const user = await this.getJson<{ id: number | string }>("/auth/me");
+    if (!(
+      (typeof user.id === "number" && Number.isSafeInteger(user.id) && user.id > 0) ||
+      (typeof user.id === "string" && user.id.length > 0)
+    ))
+      throw new Error("BookOrbit did not return an authenticated account identifier");
+    return createHash("sha256")
+      .update(JSON.stringify([this.apiBase, String(user.id), "annotation-v1"]))
+      .digest("hex");
+  }
+
+  async uploadBook(
+    libraryId: number,
+    content: Buffer,
+    filename: string,
+  ): Promise<{ bookId: number }> {
+    await this.assertLibraryUpload(libraryId);
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(content)]), filename);
+    const response = await this.authFetch(`/libraries/${libraryId}/upload`, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(180_000),
+    });
+    return response.json() as Promise<{ bookId: number }>;
+  }
+
+  async getSmartScope(id: number): Promise<NamedShelf> {
+    return this.getJson(`/smart-scopes/${id}`);
+  }
+
+  /** Native shelf writes: authorization and ownership remain upstream. */
+  async createShelf(
+    kind: "collections" | "smart-scopes",
+    body: unknown,
+  ): Promise<NamedShelf> {
+    return this.sendJson(`/${kind}`, "POST", body);
+  }
+
+  async updateShelf(
+    kind: "collections" | "smart-scopes",
+    id: number,
+    body: unknown,
+  ): Promise<NamedShelf> {
+    return this.sendJson(`/${kind}/${id}`, "PATCH", body);
+  }
+
+  async deleteShelf(kind: "collections" | "smart-scopes", id: number): Promise<void> {
+    return this.sendJson(`/${kind}/${id}`, "DELETE", {});
+  }
+
+  async changeCollectionBooks(
+    id: number,
+    action: "add_books" | "remove_books",
+    bookIds: number[],
+  ): Promise<NamedShelf> {
+    return this.sendJson(
+      `/collections/${id}/books`,
+      action === "add_books" ? "POST" : "DELETE",
+      { bookIds },
+    );
+  }
+
+  async collectionMembership(bookIds: number[]): Promise<NamedShelf[]> {
+    return this.getJson(
+      `/collections?${new URLSearchParams({ bookIds: bookIds.join(",") })}`,
+    );
+  }
+
+  async previewScope(filter: unknown, sort: unknown): Promise<Paged<BookListItem>> {
+    return this.sendJson("/books/query", "POST", {
+      filter,
+      sort,
+      pagination: { page: 0, size: 10 },
+    });
+  }
+
+  async searchBookMetadata(
+    title: string,
+    author?: string,
+    isbn?: string,
+  ): Promise<unknown[]> {
+    const params = new URLSearchParams({ title, resultsPerProvider: "3" });
+    if (author) params.set("author", author);
+    if (isbn) params.set("isbn", isbn);
+    const response = await this.authFetch(
+      `/metadata-fetch/stream?${params}`,
+      {
+        signal: AbortSignal.timeout(90_000),
+      },
+      4 * 1024 * 1024,
+    );
+    return this.readSse(response);
+  }
+
+  async organizeBooks(libraryId: number, bookIds: number[]): Promise<unknown[]> {
+    const response = await this.authFetch(
+      `/libraries/${libraryId}/bulk-rename/execute`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ includeBookIds: bookIds }),
+        signal: AbortSignal.timeout(180_000),
+      },
+      4 * 1024 * 1024,
+    );
+    return this.readSse(response);
+  }
+
+  private async readSse(response: Response): Promise<unknown[]> {
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    const events: unknown[] = [];
+    let pending = "";
+    let bytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.length;
+        if (bytes > 2 * 1024 * 1024)
+          throw new Error("Provider metadata response exceeded 2 MiB");
+        pending += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let end;
+        while ((end = pending.indexOf("\n\n")) >= 0) {
+          const frame = pending.slice(0, end);
+          pending = pending.slice(end + 2);
+          const raw = frame
+            .split("\n")
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trimStart())
+            .join("\n");
+          if (raw) events.push(JSON.parse(raw));
+          if (events.length > 500)
+            throw new Error(
+              "Native operation exceeded 500 progress events; check its status before retrying",
+            );
+        }
+      }
+    } finally {
+      await reader.cancel();
+    }
+    return events;
+  }
+
+  async getLibrary(id: number): Promise<Library> {
+    return this.getJson(`/libraries/${id}`);
+  }
+
+  async updateLibrary(id: number, patch: unknown): Promise<Library> {
+    return this.sendJson(`/libraries/${id}`, "PATCH", patch);
+  }
+
+  async getFetchConfig(id: number): Promise<unknown> {
+    return this.getJson(`/book-metadata-fetch/config/libraries/${id}`);
+  }
+
+  async updateFetchConfig(id: number, config: unknown): Promise<unknown> {
+    return this.sendJson(`/book-metadata-fetch/config/libraries/${id}`, "PUT", config);
+  }
+
+  async fetchMetadata(id: number): Promise<unknown> {
+    return this.sendJson(`/book-metadata-fetch/run/${id}`, "POST", {});
+  }
+
+  async getFetchStatus(): Promise<unknown> {
+    return this.getJson("/book-metadata-fetch/status");
+  }
+
+  async previewRename(id: number): Promise<unknown> {
+    return this.getJson(`/libraries/${id}/bulk-rename/preview?pageSize=50`);
+  }
+
+  async updateMetadata(id: number, patch: unknown): Promise<unknown> {
+    return this.sendJson(`/books/${id}/metadata`, "PATCH", patch);
+  }
+
   // --- internals -----------------------------------------------------------
 
   private validate<T>(body: unknown, schema: z.ZodTypeAny, path: string): T {
