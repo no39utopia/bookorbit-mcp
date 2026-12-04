@@ -358,6 +358,17 @@ export class BookService {
     };
   }
 
+  /** Authorized bulk extraction avoids one HTTP lookup per section. */
+  /** Authorized bulk extraction from one immutable cache snapshot. */
+  async getTextSections(bookId: number, fileId?: number) {
+    const { parsed, texts } = await this.getContent(bookId, fileId);
+    return parsed.sections.map((section, index) => ({
+      index: section.index ?? index,
+      label: section.label,
+      text: texts[index] ?? "",
+    }));
+  }
+
   /** Case-insensitive keyword search across one book's cached section text. */
   async searchInBook(
     bookId: number,
@@ -751,6 +762,40 @@ function makeSnippet(text: string, at: number, matchLen: number): string {
   const prefix = start > 0 ? "…" : "";
   const suffix = end < text.length ? "…" : "";
   return `${prefix}${text.slice(start, end).replace(/\s+/g, " ").trim()}${suffix}`;
+}
+
+/** Fields shared by BookOrbit's list cards and book detail. */
+export interface FingerprintSource {
+  id: number;
+  libraryId?: number;
+  updatedAt?: string | null;
+  title?: string | null;
+  authors?: Array<string | { name: string }>;
+  files?: Array<{ id: number; format: string | null; sizeBytes?: number | null }>;
+}
+
+/**
+ * Includes library moves and file changes; upstream updatedAt is authoritative.
+ * List cards carry author names and detail carries author objects, so names are
+ * normalized; otherwise the same book would fingerprint differently per route.
+ */
+export function sourceFingerprint(book: FingerprintSource): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        book.id,
+        book.libraryId,
+        book.updatedAt,
+        book.title,
+        (book.authors ?? []).map((author) =>
+          typeof author === "string" ? author : author.name,
+        ),
+        book.files
+          ?.map((f) => [f.id, f.format, f.sizeBytes ?? null])
+          .sort((a, b) => Number(a[0]) - Number(b[0])),
+      ]),
+    )
+    .digest("hex");
 }
 
 /** The literal formats with text extraction; every other format is unsupported. */

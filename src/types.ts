@@ -574,6 +574,7 @@ export type TextFormat = "epub" | "pdf";
 
 /** Parsed + measured book, as persisted in the cache. */
 export interface ParsedBook {
+  sourceFingerprint?: string;
   bookId: number;
   fileId: number;
   format: TextFormat;
