@@ -1,19 +1,18 @@
 # AI-assisted library organization
 
-With `BOOKORBIT_EXTENSIONS=1`, three tools extend the existing browse, retrieval,
-metadata and native file-organization tools. There are 51 tools in total.
+With `BOOKORBIT_EXTENSIONS=1`, two tools extend the existing browse, retrieval,
+metadata and native file-organization tools.
 No new model, index, scheduler or credential is needed. The authenticated AI client
 interprets the request; BookOrbit stores the resulting collections and rules.
 
 | Tool                   | Operations                                                              |
 | ---------------------- | ----------------------------------------------------------------------- |
 | `organization_options` | Discover supported filter fields/operators, sort fields and an example. |
-| `manage_collection`    | `create`, `update`, `add_books`, `remove_books`, `delete`.              |
 | `manage_smart_scope`   | `get`, `create`, `update`, `delete`, with native match previews.        |
 
-Existing collection/scope browse tools continue to work. Native upstream endpoints
-are used, including `POST /collections`, `PATCH /collections/:id`,
-`POST`/`DELETE /collections/:id/books`, and equivalent scope routes. Deletes remove
+Collections use upstream's tools: `create_collection`, `update_collection`,
+`delete_collection`, `add_books_to_collection` and `remove_books_from_collection`.
+They write directly, without the preview described below. Deletes remove
 only the collection or saved filter, never books, files, annotations or progress.
 
 ## Natural-language workflows
@@ -39,36 +38,12 @@ Recurring classification/tagging of future books is not enabled by these tools.
 
 ## Preview, then apply the same request
 
-Writes default to `dryRun:true`. Read the preview, then repeat the same action,
+Smart-scope writes default to `dryRun:true`. Read the preview, then repeat the same action,
 target, patch and book selection with `dryRun:false` and its `expectedState`.
 The digest binds the authenticated native account, request and current resource.
 Modified requests, stale resources and account switches require a new preview.
 These are optimistic checks, not native compare-and-swap transactions: concurrent
 changes in the small interval after the final read are still possible.
-
-Create a collection:
-
-```json
-{
-  "action": "create",
-  "patch": {
-    "name": "Information and Mind",
-    "description": "Connections grounded in my reading"
-  }
-}
-```
-
-After applying it, add up to 100 explicit book IDs per call:
-
-```json
-{ "action": "add_books", "collectionId": 12, "bookIds": [101, 102] }
-```
-
-Collection creation and membership are separate native operations. If adding books
-fails, the empty collection remains; inspect it and retry membership. Do not blindly
-retry creates after a timeout: list shelves first. Duplicate visible names are
-rejected by this bridge to avoid accidental repeated creation. Native uniqueness
-and concurrency behavior remain upstream.
 
 Create a scope:
 
@@ -114,8 +89,7 @@ still performs its own validation and current authorization on every request.
 Creates are private unless `patch.isPublic:true` is explicit. Public shelf metadata
 and filter rules can reveal your labels/interests; previews flag this. Sharing a
 shelf never grants access to its books. Current native permissions and native
-superuser behavior apply. Every selected collection book is checked before writing,
-and native membership mutations also enforce access. No shared service account is
+superuser behavior apply, and native membership mutations enforce book access. No shared service account is
 introduced, and changing shelves does not require re-embedding books or notes.
 
 These tools do not configure Kobo sync. A collection's existing native sync behavior
@@ -136,5 +110,5 @@ are browser-local. Shelf changes appear through BookOrbit's normal UI after refr
 `node --import tsx --test test/organization.test.ts` exercises actual MCP transports
 and the HTTP client against a stateful synthetic native API: schemas, read-only
 previews, request/account/stale-state binding, owner denial, access revocation,
-bounded nested rules, explicit membership and shelf-only deletion. Live installed
+bounded nested rules and scope-only deletion. Live installed
 API/deployment evidence is maintained privately outside the public repository.

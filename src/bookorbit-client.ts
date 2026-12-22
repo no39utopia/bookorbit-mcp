@@ -1797,26 +1797,6 @@ export class BookOrbitClient {
 
   // --- fork extensions (personal libraries, organization, procurement) ------
 
-  /**
-   * Upload gate. Library grants (owner/editor) decide upload rights on the
-   * patched server, so only check that the caller can see a writable library
-   * and let BookOrbit enforce the rest.
-   */
-  async assertLibraryUpload(libraryId: number): Promise<void> {
-    // The caller's library list carries their grant (`accessLevel`); detail does not.
-    const libraries =
-      await this.getJson<
-        Array<{ id: number; readOnly?: boolean; accessLevel?: string | null }>
-      >("/libraries");
-    const library = libraries.find((entry) => entry.id === libraryId);
-    if (!library) throw new Error(`Library ${libraryId} is not visible to this account`);
-    if (library.readOnly) throw new Error(`Library ${libraryId} is read-only`);
-    if (library.accessLevel && !["owner", "editor"].includes(library.accessLevel))
-      throw new Error(
-        `Uploading to library ${libraryId} requires an owner or editor grant`,
-      );
-  }
-
   /** Current authorized catalog, with stable 0-based pagination (never a search-limit sample). */
   async listCatalogPage(
     page = 0,
@@ -1865,63 +1845,21 @@ export class BookOrbitClient {
       .digest("hex");
   }
 
-  /** Bytes upload for procurement; upstream's `uploadBook` takes a file path. */
-  async uploadBookContent(
-    libraryId: number,
-    content: Buffer,
-    filename: string,
-  ): Promise<{ bookId: number }> {
-    await this.assertLibraryUpload(libraryId);
-    const form = new FormData();
-    form.append("file", new Blob([new Uint8Array(content)]), filename);
-    const response = await this.authFetch(`/libraries/${libraryId}/upload`, {
-      method: "POST",
-      body: form,
-      signal: AbortSignal.timeout(180_000),
-    });
-    return response.json() as Promise<{ bookId: number }>;
-  }
-
   async getSmartScope(id: number): Promise<NamedShelf> {
     return this.getJson(`/smart-scopes/${id}`);
   }
 
-  /** Native shelf writes: authorization and ownership remain upstream. */
-  async createShelf(
-    kind: "collections" | "smart-scopes",
-    body: unknown,
-  ): Promise<NamedShelf> {
-    return this.sendJson(`/${kind}`, "POST", body);
+  /** Native smart-scope writes: authorization and ownership remain upstream. */
+  async createSmartScope(body: unknown): Promise<NamedShelf> {
+    return this.sendJson("/smart-scopes", "POST", body);
   }
 
-  async updateShelf(
-    kind: "collections" | "smart-scopes",
-    id: number,
-    body: unknown,
-  ): Promise<NamedShelf> {
-    return this.sendJson(`/${kind}/${id}`, "PATCH", body);
+  async updateSmartScope(id: number, body: unknown): Promise<NamedShelf> {
+    return this.sendJson(`/smart-scopes/${id}`, "PATCH", body);
   }
 
-  async deleteShelf(kind: "collections" | "smart-scopes", id: number): Promise<void> {
-    return this.sendJson(`/${kind}/${id}`, "DELETE", {});
-  }
-
-  async changeCollectionBooks(
-    id: number,
-    action: "add_books" | "remove_books",
-    bookIds: number[],
-  ): Promise<NamedShelf> {
-    return this.sendJson(
-      `/collections/${id}/books`,
-      action === "add_books" ? "POST" : "DELETE",
-      { bookIds },
-    );
-  }
-
-  async collectionMembership(bookIds: number[]): Promise<NamedShelf[]> {
-    return this.getJson(
-      `/collections?${new URLSearchParams({ bookIds: bookIds.join(",") })}`,
-    );
+  async deleteSmartScope(id: number): Promise<void> {
+    return this.sendJson(`/smart-scopes/${id}`, "DELETE", {});
   }
 
   async previewScope(filter: unknown, sort: unknown): Promise<Paged<BookListItem>> {

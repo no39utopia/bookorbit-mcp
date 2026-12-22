@@ -2,6 +2,8 @@ BOOKORBIT_EXTENSIONS=1
 AUTO_INDEX=1
 BOOKORBIT_URL=http://127.0.0.1:3000
 PUBLIC_URL=https://books.example.com
+# Optional: enables create_upload_url. Uploads are served under this address.
+# MCP_PUBLIC_URL=https://books.example.com/mcp
 OAUTH_DATA_DIR=/private/persistent/oauth
 CACHE_DIR=/private/persistent/bookorbit-mcp-cache
 KNOWLEDGE_DIR=/private/persistent/bookorbit-mcp-cache/knowledge

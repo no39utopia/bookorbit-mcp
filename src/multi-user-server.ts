@@ -26,6 +26,8 @@ import { BookService } from "./book-service.js";
 import { buildServer } from "./build-server.js";
 import { AnnotationNotes, annotationNotesFile } from "./annotation-notes.js";
 import { ProcurementService } from "./procurement.js";
+import { loadHttpConfig } from "./config.js";
+import { USER_UPLOAD_PATHS, UserUploads } from "./user-uploads.js";
 
 const PORT = parseInt(process.env.PORT || "3001", 10);
 const PUBLIC_URL = process.env.PUBLIC_URL || `http://127.0.0.1:${PORT}`;
@@ -33,6 +35,11 @@ const BOOKORBIT_URL = process.env.BOOKORBIT_URL || "http://127.0.0.1:3000";
 const CACHE_DIR = process.env.CACHE_DIR || join(homedir(), ".cache", "bookorbit-mcp");
 const DATA_DIR = process.env.OAUTH_DATA_DIR ?? join(process.cwd(), "data");
 const OAUTH_FILE = join(DATA_DIR, "oauth.json");
+const READ_ONLY = /^(true|1|yes)$/i.test(process.env.BOOKORBIT_READ_ONLY?.trim() ?? "");
+// Upstream's upload URLs; off unless MCP_PUBLIC_URL is set, as in http.ts.
+const { publicUrl: uploadBaseUrl } = loadHttpConfig();
+const userUploads =
+  uploadBaseUrl && !READ_ONLY ? new UserUploads(uploadBaseUrl) : undefined;
 
 interface OAuthData {
   clients: Record<
@@ -301,8 +308,9 @@ function buildUserServer(user: { username: string; password?: string }) {
   const client = userClients.get(user);
   const service = new BookService(client, sharedCache);
   const mcpServer = buildServer(client, service, {
-    readOnly: /^(true|1|yes)$/i.test(process.env.BOOKORBIT_READ_ONLY?.trim() ?? ""),
+    readOnly: READ_ONLY,
     annotationNotes,
+    uploads: userUploads?.for(client),
   });
   return { client, service, mcpServer };
 }
@@ -352,6 +360,8 @@ async function handleSseConnection(
 }
 
 const app = express();
+// Before CORS and the body parsers: uploads take raw bytes and refuse browsers.
+if (userUploads) app.all(USER_UPLOAD_PATHS, userUploads.route);
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

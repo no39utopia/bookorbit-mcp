@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -94,6 +95,26 @@ export class ProcurementService {
     private readonly inspect: (data: unknown) => Promise<any> = (data) =>
       knowledgeWorker.request(data),
   ) {}
+
+  /** BookOrbit's own answer: the writable libraries this account may upload to. */
+  private async assertUploadable(libraryId: number): Promise<void> {
+    const { libraries } = await this.native.getUploadCapabilities();
+    if (!libraries.some((library) => library.id === libraryId))
+      throw new Error(
+        `Library ${libraryId} is not visible, is read-only, or does not grant this account uploads`,
+      );
+  }
+
+  private async upload(libraryId: number, bytes: Buffer, filename: string) {
+    const dir = await mkdtemp(join(tmpdir(), "bookorbit-mcp-acquisition-"));
+    try {
+      const path = join(dir, "file");
+      await writeFile(path, bytes, { mode: 0o600 });
+      return (await this.native.uploadBook({ libraryId, filename, path })).book;
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
 
   private async context() {
     if (!this.configPath) throw new Error("Shelfarr acquisition is not configured");
@@ -274,7 +295,7 @@ export class ProcurementService {
     return exclusive(async () => {
       const { dryRun, expectedState, ...intent } = input;
       const { scope } = await this.context();
-      await this.native.assertLibraryUpload(input.libraryId);
+      await this.assertUploadable(input.libraryId);
       const collection = input.collectionId
         ? ((await this.native.getCollection(input.collectionId)) as any)
         : null;
@@ -356,7 +377,7 @@ export class ProcurementService {
       const jobs = await this.load(),
         job = jobs.find((j) => j.id === jobId);
       if (!job?.requestId) throw new Error("Owned acquisition not found");
-      await this.native.assertLibraryUpload(job.libraryId);
+      await this.assertUploadable(job.libraryId);
       await this.remote(job);
       if (selectedResultId)
         await this.json(`/api/v1/requests/${job.requestId}/grab`, "POST", {
@@ -458,7 +479,7 @@ export class ProcurementService {
             throw new Error(
               "Reconciliation requires an uncertain job and an explicit native bookId",
             );
-          await this.native.assertLibraryUpload(job.libraryId);
+          await this.assertUploadable(job.libraryId);
           const book = await this.native.getBook(reconcileBookId);
           if (book.libraryId !== job.libraryId)
             throw new Error("Reconciliation destination mismatch");
@@ -507,7 +528,7 @@ export class ProcurementService {
               throw new Error(
                 "Already imported; source retry cannot replace a native book",
               );
-            await this.native.assertLibraryUpload(job.libraryId);
+            await this.assertUploadable(job.libraryId);
             await this.json(`/api/v1/requests/${job.requestId}/retry_owned`, "POST", {});
             job.state = "searching";
             delete job.error;
@@ -528,7 +549,7 @@ export class ProcurementService {
             job.state = remote.status;
             continue;
           }
-          await this.native.assertLibraryUpload(job.libraryId);
+          await this.assertUploadable(job.libraryId);
           if (!job.bookId) {
             const response = await this.request(
               `/api/v1/requests/${job.requestId}/artifact`,
@@ -567,7 +588,7 @@ export class ProcurementService {
             job.sha256 = digest(bytes);
             job.state = "import_uncertain";
             await this.save(jobs);
-            const uploaded = await this.native.uploadBookContent(
+            const uploaded = await this.upload(
               job.libraryId,
               bytes,
               uploadFilename(verification.title || job.title, pdf ? "pdf" : "epub"),
@@ -585,9 +606,10 @@ export class ProcurementService {
             const collection = (await this.native.getCollection(job.collectionId)) as any;
             if (collection.isOwner !== true)
               throw new Error("Destination collection no longer owned");
-            await this.native.changeCollectionBooks(job.collectionId, "add_books", [
-              job.bookId!,
-            ]);
+            await this.native.addBooksToCollection({
+              collectionId: job.collectionId,
+              bookIds: [job.bookId!],
+            });
             job.collectionAdded = true;
           }
           // Indexing belongs to the existing worker; do not falsely claim ready.

@@ -33,17 +33,19 @@ async function setup() {
     async annotationCacheNamespace() {
       return owner;
     },
-    async assertLibraryUpload(id: number) {
-      if (!allow || id === 999) throw new Error("Native access denied");
+    async getUploadCapabilities() {
+      if (!allow) throw new Error("Native access denied");
+      return { libraries: [{ id: 7 }] };
     },
     async getCollection() {
       return { id: 4, name: "Study", isOwner: true };
     },
-    async uploadBookContent(_libraryId: number, _bytes: Buffer, filename: string) {
+    async uploadBook({ filename, path }: { filename: string; path: string }) {
+      assert.ok((await readFile(path)).length > 0);
       uploads++;
       filenames.push(filename);
       if (failUpload) throw new Error("Upload response lost");
-      return { bookId: 55 };
+      return { httpStatus: 201, book: { bookId: 55 } };
     },
     async getBook() {
       if (!allow) throw new Error("Native access denied");
@@ -52,7 +54,7 @@ async function setup() {
     async downloadFile() {
       return Buffer.from([80, 75, 3, 4, 0, 0]);
     },
-    async changeCollectionBooks() {},
+    async addBooksToCollection() {},
     async searchBooks() {
       return [{ id: 1, title: "Accessible", authors: [] }];
     },

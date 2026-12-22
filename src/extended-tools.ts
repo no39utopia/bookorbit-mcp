@@ -134,38 +134,6 @@ export function registerExtendedTools(
       }),
   );
   server.registerTool(
-    "list_books",
-    {
-      description:
-        "Browse the current account's authorized catalog with pagination. Optional libraryId narrows to one accessible library. Lists PDF/EPUB files and metadata; no server filesystem paths.",
-      annotations: readOnly,
-      inputSchema: {
-        page: z.number().int().min(0).max(499).default(0),
-        size: id.max(100).default(50),
-        libraryId: id.optional(),
-      },
-    },
-    async ({ page, size, libraryId }) =>
-      guard(async () => {
-        const result = await client.listCatalogPage(page, size, libraryId);
-        return {
-          ...result,
-          items: result.items.map((b) => ({
-            id: b.id,
-            libraryId: b.libraryId,
-            title: b.title,
-            authors: b.authors,
-            updatedAt: b.updatedAt,
-            files: b.files?.map((f) => ({
-              id: f.id,
-              format: f.format,
-              sizeBytes: f.sizeBytes,
-            })),
-          })),
-        };
-      }),
-  );
-  server.registerTool(
     "read_pdf_pages",
     {
       description:

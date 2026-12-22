@@ -199,9 +199,6 @@ const displayPatch = {
   icon: z.string().trim().min(1).max(100).optional(),
   isPublic: z.boolean().optional(),
 };
-const collectionPatch = z
-  .object({ ...displayPatch, description: z.string().max(1000).optional() })
-  .strict();
 const scopePatch = z
   .object({
     ...displayPatch,
@@ -317,107 +314,6 @@ export function registerOrganizationTools(server: McpServer, client: BookOrbitCl
     openWorldHint: false,
   };
   server.registerTool(
-    "manage_collection",
-    {
-      description:
-        "Create/update/delete a native BookOrbit collection or add/remove explicit books (max 100). Defaults to dryRun: inspect then repeat identical arguments with dryRun=false and returned expectedState. Creates are private by default. Delete removes only the shelf, never its books. Native ownership and current book access apply; no filesystem changes. Use search_passages/get_related_books to curate related books, not invented series metadata.",
-      annotations,
-      inputSchema: {
-        action: z.enum(["create", "update", "add_books", "remove_books", "delete"]),
-        collectionId: id.optional(),
-        patch: collectionPatch.optional(),
-        bookIds: z.array(id).min(1).max(100).optional(),
-        ...confirmation,
-      },
-    },
-    async ({ action, collectionId, patch = {}, bookIds, dryRun, expectedState }) =>
-      guard(async () => {
-        if (action === "create" ? collectionId !== undefined : collectionId === undefined)
-          throw new Error("collectionId is required except for create");
-        const membership = action === "add_books" || action === "remove_books";
-        if (membership !== Boolean(bookIds?.length))
-          throw new Error(
-            "bookIds is required only for add_books/remove_books; create the empty shelf first",
-          );
-        if ((membership || action === "delete") && Object.keys(patch).length)
-          throw new Error("This action does not accept patch");
-        if (action === "update" && !Object.keys(patch).length)
-          throw new Error("Update patch is empty");
-        if (action === "create" && !patch.name)
-          throw new Error("Create requires patch.name");
-        const body =
-          action === "create" ? { icon: "pi pi-book", isPublic: false, ...patch } : patch;
-        const scope = await client.annotationCacheNamespace();
-        const current =
-          collectionId === undefined
-            ? null
-            : ((await client.getCollection(collectionId)) as NamedShelf);
-        const existing = action === "create" ? await client.listCollections() : [];
-        if (action === "create" && existing.some((s) => s.name === patch.name))
-          throw new Error(
-            "A visible collection with this name already exists; inspect it instead of creating another",
-          );
-        const selected = [];
-        for (const bookId of [...new Set(bookIds ?? [])].sort((a, b) => a - b)) {
-          const book = await client.getBook(bookId); // Reject entire selection before writing if any book is inaccessible.
-          selected.push({ id: book.id, title: book.title, libraryId: book.libraryId });
-        }
-        // A bounded membership snapshot detects changes to the selected books; no full-shelf scan.
-        const memberships = selected.length
-          ? await client.collectionMembership(selected.map((b) => b.id))
-          : [];
-        const state = digest({
-          scope,
-          action,
-          collectionId,
-          body,
-          selected,
-          memberships,
-          current: current && stableShelf(current),
-          existing: existing
-            .map((s) => ({ id: s.id, name: s.name }))
-            .sort((a, b) => a.id - b.id),
-        });
-        if (dryRun)
-          return {
-            dryRun: true,
-            expectedState: state,
-            action,
-            collectionId,
-            current: current && cleanShelf(current),
-            changes: body,
-            books: selected,
-            warning: body.isPublic
-              ? "Public shelf metadata will be visible to other users; book access is unchanged"
-              : undefined,
-          };
-        if (state !== expectedState)
-          throw new Error(
-            "State/selection/request changed or preview missing; run dryRun again",
-          );
-        if (action === "delete") {
-          await client.deleteShelf("collections", collectionId!);
-          return {
-            applied: true,
-            deletedCollectionId: collectionId,
-            booksDeleted: false,
-          };
-        }
-        const updated =
-          action === "create"
-            ? await client.createShelf("collections", body)
-            : action === "update"
-              ? await client.updateShelf("collections", collectionId!, body)
-              : await client.changeCollectionBooks(
-                  collectionId!,
-                  action,
-                  selected.map((b) => b.id),
-                );
-        return { applied: true, collection: cleanShelf(updated) };
-      }),
-  );
-
-  server.registerTool(
     "manage_smart_scope",
     {
       description:
@@ -497,13 +393,13 @@ export function registerOrganizationTools(server: McpServer, client: BookOrbitCl
         if (state !== expectedState)
           throw new Error("State/request changed or preview missing; run dryRun again");
         if (action === "delete") {
-          await client.deleteShelf("smart-scopes", scopeId!);
+          await client.deleteSmartScope(scopeId!);
           return { applied: true, deletedScopeId: scopeId, booksDeleted: false };
         }
         const updated =
           action === "create"
-            ? await client.createShelf("smart-scopes", body)
-            : await client.updateShelf("smart-scopes", scopeId!, body);
+            ? await client.createSmartScope(body)
+            : await client.updateSmartScope(scopeId!, body);
         return { applied: true, smartScope: cleanShelf(updated) };
       }),
   );

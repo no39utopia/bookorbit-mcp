@@ -156,7 +156,6 @@ test("MCP discovers explicit schemas/options and scope preview is read-only and 
   try {
     const tools = (await h.client.listTools()).tools;
     assert.deepEqual(tools.map((t) => t.name).sort(), [
-      "manage_collection",
       "manage_smart_scope",
       "organization_options",
     ]);
@@ -188,58 +187,20 @@ test("MCP discovers explicit schemas/options and scope preview is read-only and 
   }
 });
 
-test("collection create, membership and delete use native endpoints, never book/file deletion", async () => {
-  const h = await setup();
-  try {
-    const made = await h.apply("manage_collection", {
-      action: "create",
-      patch: { name: "Study", description: "Related concepts" },
-    });
-    const id = made.collection.id;
-    assert.equal(made.collection.isPublic, false);
-    await h.apply("manage_collection", {
-      action: "add_books",
-      collectionId: id,
-      bookIds: [1, 1],
-    });
-    assert.deepEqual(h.writes.at(-1).body, { bookIds: [1] });
-    await h.apply("manage_collection", {
-      action: "remove_books",
-      collectionId: id,
-      bookIds: [1],
-    });
-    assert.equal(h.writes.at(-1).method, "DELETE");
-    assert.equal(h.writes.at(-1).path, `/collections/${id}/books`);
-    await h.apply("manage_collection", {
-      action: "update",
-      collectionId: id,
-      patch: { name: "Renamed" },
-    });
-    const deleted = await h.apply("manage_collection", {
-      action: "delete",
-      collectionId: id,
-    });
-    assert.equal(deleted.booksDeleted, false);
-    assert.ok(h.writes.every((w) => !w.path.startsWith("/books")));
-  } finally {
-    await h.close();
-  }
-});
-
 test("preview binds intent/account and rejects missing, altered and stale writes", async () => {
   const h = await setup();
   try {
-    const args = { action: "create", patch: { name: "Original" } };
-    const p = await h.call("manage_collection", args);
+    const args = { action: "create", patch: { name: "Original", filter } };
+    const p = await h.call("manage_smart_scope", args);
     assert.equal(
-      (await h.raw("manage_collection", { ...args, dryRun: false })).isError,
+      (await h.raw("manage_smart_scope", { ...args, dryRun: false })).isError,
       true,
     );
     assert.equal(
       (
-        await h.raw("manage_collection", {
+        await h.raw("manage_smart_scope", {
           ...args,
-          patch: { name: "Changed" },
+          patch: { name: "Changed", filter },
           dryRun: false,
           expectedState: p.expectedState,
         })
@@ -249,7 +210,7 @@ test("preview binds intent/account and rejects missing, altered and stale writes
     h.setOwner("B");
     assert.equal(
       (
-        await h.raw("manage_collection", {
+        await h.raw("manage_smart_scope", {
           ...args,
           dryRun: false,
           expectedState: p.expectedState,
@@ -258,18 +219,18 @@ test("preview binds intent/account and rejects missing, altered and stale writes
       true,
     );
     h.setOwner("A");
-    const made = await h.apply("manage_collection", args);
+    const made = await h.apply("manage_smart_scope", args);
     const update = {
       action: "update",
-      collectionId: made.collection.id,
+      scopeId: made.smartScope.id,
       patch: { name: "New" },
     };
-    const old = await h.call("manage_collection", update);
-    h.shelves.get(`collections/${made.collection.id}`).description = "Concurrent edit";
+    const old = await h.call("manage_smart_scope", update);
+    h.shelves.get(`smart-scopes/${made.smartScope.id}`).icon = "Concurrent edit";
     const count = h.writes.length;
     assert.equal(
       (
-        await h.raw("manage_collection", {
+        await h.raw("manage_smart_scope", {
           ...update,
           dryRun: false,
           expectedState: old.expectedState,
@@ -278,49 +239,34 @@ test("preview binds intent/account and rejects missing, altered and stale writes
       true,
     );
     assert.equal(h.writes.length, count);
-    assert.equal((await h.raw("manage_collection", args)).isError, true); // duplicate retry
+    assert.equal((await h.raw("manage_smart_scope", args)).isError, true); // duplicate retry
   } finally {
     await h.close();
   }
 });
 
-test("revocation prevents membership apply and public shelves remain native-owner protected", async () => {
+test("public scopes remain native-owner protected", async () => {
   const h = await setup();
   try {
-    const made = await h.apply("manage_collection", {
+    const made = await h.apply("manage_smart_scope", {
       action: "create",
-      patch: { name: "Shared", isPublic: true },
+      patch: { name: "Shared", isPublic: true, filter },
     });
-    const id = made.collection.id;
-    const args = { action: "add_books", collectionId: id, bookIds: [1] };
-    const p = await h.call("manage_collection", args);
-    h.revokeBook();
-    const count = h.writes.length;
-    assert.equal(
-      (
-        await h.raw("manage_collection", {
-          ...args,
-          dryRun: false,
-          expectedState: p.expectedState,
-        })
-      ).isError,
-      true,
-    );
-    assert.equal(h.writes.length, count);
+    const id = made.smartScope.id;
     h.setOwner("B");
-    const del = { action: "delete", collectionId: id };
-    const publicPreview = await h.call("manage_collection", del);
+    const del = { action: "delete", scopeId: id };
+    const preview = await h.call("manage_smart_scope", del);
     assert.equal(
       (
-        await h.raw("manage_collection", {
+        await h.raw("manage_smart_scope", {
           ...del,
           dryRun: false,
-          expectedState: publicPreview.expectedState,
+          expectedState: preview.expectedState,
         })
       ).isError,
       true,
     );
-    assert.ok(h.shelves.has(`collections/${id}`));
+    assert.ok(h.shelves.has(`smart-scopes/${id}`));
   } finally {
     await h.close();
   }
@@ -369,9 +315,6 @@ test("inconsistent arguments and unsupported filter fields cannot cause writes",
   const h = await setup();
   try {
     for (const [name, args] of [
-      ["manage_collection", { action: "create", patch: { name: "X" }, bookIds: [1] }],
-      ["manage_collection", { action: "update", collectionId: 1 }],
-      ["manage_collection", { action: "delete", collectionId: 1, patch: { name: "X" } }],
       ["manage_smart_scope", { action: "create", patch: { name: "X" } }],
       [
         "manage_smart_scope",
