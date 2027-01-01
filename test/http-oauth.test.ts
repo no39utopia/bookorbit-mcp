@@ -117,6 +117,69 @@ test("HTTP OAuth binds client/redirect/PKCE and rejects expired and username-onl
     const issued = (await token.json()) as any;
     assert.ok(issued.access_token);
     assert.equal((await post("/mcp/oauth/token", exchange)).status, 400);
+
+    // Streamable HTTP: the transport Gemini and other current clients use.
+    const rpc = (body: unknown, auth?: string) =>
+      fetch(base + "/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          ...(auth ? { authorization: `Bearer ${auth}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const initialize = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "0" },
+      },
+    };
+    const anonymous = await rpc(initialize);
+    assert.equal(anonymous.status, 401);
+    assert.match(
+      anonymous.headers.get("www-authenticate") ?? "",
+      /resource_metadata="[^"]+\/\.well-known\/oauth-protected-resource"/,
+    );
+    const suffixed = await fetch(base + "/.well-known/oauth-protected-resource/mcp");
+    assert.equal(suffixed.status, 200);
+    assert.equal(((await suffixed.json()) as any).resource, `${base}/mcp`);
+    const initialized = await rpc(initialize, issued.access_token);
+    assert.equal(initialized.status, 200);
+    const init = (await initialized.json()) as any;
+    assert.equal(init.id, 1);
+    assert.ok(init.result.serverInfo.name);
+    const listed = await rpc(
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      issued.access_token,
+    );
+    assert.equal(listed.status, 200);
+    assert.ok(((await listed.json()) as any).result.tools.length > 0);
+    assert.equal(
+      (
+        await fetch(base + "/mcp", {
+          headers: {
+            authorization: `Bearer ${issued.access_token}`,
+            accept: "text/event-stream",
+            "mcp-protocol-version": "2025-06-18",
+          },
+        })
+      ).status,
+      405,
+    );
+    assert.equal(
+      (
+        await fetch(base + "/mcp", {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${issued.access_token}` },
+        })
+      ).status,
+      405,
+    );
     child.kill();
     await once(child, "exit");
     const data = JSON.parse(await readFile(join(dir, "oauth.json"), "utf8"));

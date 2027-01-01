@@ -18,6 +18,7 @@ import express, { type Request, type Response } from "express";
 import cors from "cors";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { BookOrbitClient } from "./bookorbit-client.js";
 import { UserClientPool } from "./user-client-pool.js";
 import { BookCache } from "./cache.js";
@@ -296,6 +297,27 @@ function getAuthenticatedUser(
   return authenticateBearer(req.headers.authorization, oauthData.tokens);
 }
 
+function buildUserServer(user: { username: string; password?: string }) {
+  const client = userClients.get(user);
+  const service = new BookService(client, sharedCache);
+  const mcpServer = buildServer(client, service, {
+    readOnly: /^(true|1|yes)$/i.test(process.env.BOOKORBIT_READ_ONLY?.trim() ?? ""),
+    annotationNotes,
+  });
+  return { client, service, mcpServer };
+}
+
+/** 401 that points an MCP client at the OAuth metadata (RFC 9728). */
+function requireOAuth(res: Response) {
+  res.setHeader(
+    "WWW-Authenticate",
+    `Bearer resource_metadata="${PUBLIC_URL}/.well-known/oauth-protected-resource"`,
+  );
+  return res
+    .status(401)
+    .json({ error: "unauthorized", message: "OAuth authentication required" });
+}
+
 async function handleSseConnection(
   req: Request,
   res: Response,
@@ -303,12 +325,7 @@ async function handleSseConnection(
 ) {
   console.log(`[MCP] Establishing SSE stream for user '${user.username}'`);
 
-  const client = userClients.get(user);
-  const service = new BookService(client, sharedCache);
-  const mcpServer = buildServer(client, service, {
-    readOnly: /^(true|1|yes)$/i.test(process.env.BOOKORBIT_READ_ONLY?.trim() ?? ""),
-    annotationNotes,
-  });
+  const { client, service, mcpServer } = buildUserServer(user);
 
   const endpointPath = req.params.username
     ? `/mcp/u/${req.params.username}/messages`
@@ -362,7 +379,11 @@ app.get(
 );
 
 app.get(
-  ["/.well-known/oauth-protected-resource", "/mcp/.well-known/oauth-protected-resource"],
+  [
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+    "/mcp/.well-known/oauth-protected-resource",
+  ],
   (_req, res) => {
     res.json({
       resource: `${PUBLIC_URL}/mcp`,
@@ -596,16 +617,50 @@ app.post(["/mcp/oauth/token", "/oauth/token"], async (req, res) => {
 });
 
 // MCP Connection Endpoints
+// Streamable HTTP (MCP 2025-03-26+), used by clients such as Gemini. Stateless
+// like upstream's http-server: each POST gets the user's own server and a
+// JSON response, so no session state has to survive between requests.
+app.post("/mcp", async (req, res) => {
+  const user = getAuthenticatedUser(req);
+  if (!user) return requireOAuth(res);
+  const { mcpServer } = buildUserServer(user);
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+  });
+  res.on("close", () => {
+    transport.close().catch(() => {});
+    mcpServer.close().catch(() => {});
+  });
+  try {
+    await mcpServer.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  } catch (err) {
+    console.error(`[MCP] Streamable HTTP request failed for ${user.username}:`, err);
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: "2.0",
+        error: { code: -32603, message: "Internal server error" },
+        id: null,
+      });
+    }
+  }
+});
+
+app.delete("/mcp", (_req, res) => {
+  res.setHeader("Allow", "GET, POST");
+  res.status(405).json({ error: "method_not_allowed" });
+});
+
+// Legacy HTTP+SSE. A Streamable HTTP client that opens its optional
+// notification stream sends MCP-Protocol-Version; it gets 405 (allowed by the
+// spec) instead of an SSE session it would not understand.
 app.get(["/mcp/sse", "/mcp"], async (req, res) => {
   const user = getAuthenticatedUser(req);
-  if (!user) {
-    res.setHeader(
-      "WWW-Authenticate",
-      `Bearer resource_metadata="${PUBLIC_URL}/.well-known/oauth-protected-resource"`,
-    );
-    return res
-      .status(401)
-      .json({ error: "unauthorized", message: "OAuth authentication required" });
+  if (!user) return requireOAuth(res);
+  if (req.path === "/mcp" && req.headers["mcp-protocol-version"]) {
+    res.setHeader("Allow", "POST");
+    return res.status(405).json({ error: "method_not_allowed" });
   }
 
   await handleSseConnection(req, res, user);
